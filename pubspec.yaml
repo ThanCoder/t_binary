@@ -1,6 +1,6 @@
 name: t_binary
 description: TBinary is a Dart-based library designed to create a high-performance custom binary file format, capable of handling header metadata, an optional cover, multiple file entries, and large file data efficiently using streaming techniques.
-version: 1.0.0
+version: 2.0.0
 repository: https://github.com/ThanCoder/t_binary.git
 
 environment:
