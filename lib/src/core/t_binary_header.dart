@@ -6,12 +6,14 @@ class TBinaryHeader {
   final String type;
   final String description;
   final DateTime date;
+  final int version;
   const TBinaryHeader({
     required this.title,
     required this.owner,
     required this.type,
     required this.description,
     required this.date,
+    required this.version,
   });
 
   factory TBinaryHeader.defaultConfig({
@@ -25,6 +27,7 @@ class TBinaryHeader {
       type: type ?? 'general',
       description: description ?? '',
       date: DateTime.now(),
+      version: 2,
     );
   }
 
@@ -35,6 +38,7 @@ class TBinaryHeader {
       'type': type,
       'description': description,
       'date': date.millisecondsSinceEpoch,
+      'version': version,
     };
   }
 
@@ -45,6 +49,7 @@ class TBinaryHeader {
       type: map.getString(['type']),
       description: map.getString(['description']),
       date: DateTime.fromMillisecondsSinceEpoch(map.getInt(['date'])),
+      version: map.getInt(['version'], def: 1),
     );
   }
 }

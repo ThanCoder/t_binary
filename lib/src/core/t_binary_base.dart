@@ -4,30 +4,19 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:t_binary/src/core/binary_file_entry.dart';
+import 'package:t_binary/src/core/func.dart';
 import 'package:t_binary/src/core/t_binary_header.dart';
+import 'package:t_binary/src/core/t_binary_result.dart';
 
 typedef OnTBProgress = void Function(int loaded, int total, String message);
 
 class TBinary {
-  TBinaryHeader header;
-  Uint8List? cover;
-  List<BinaryFileEntry> fileList;
-  String filePath;
+  static const _footerMagic = 0x5442494E;
+  static const _readFootOffset = 8; //read 8 byte
 
-  TBinary({
-    required this.header,
-    this.cover,
-    required this.fileList,
-    required this.filePath,
-  });
-
-  Future<void> saveCover(String outPath) async {
-    if (cover == null) return;
-    final file = File(outPath);
-    await file.writeAsBytes(cover!);
-  }
-
+  ///
   /// Save large file using RandomAccessFile (streaming)
+  ///
   static Future<void> writeBinary(
     String path, {
     required List<String> filePaths, // path of actual files}
@@ -38,7 +27,7 @@ class TBinary {
   }) async {
     int total = 0;
     int loaded = 0;
-    onProgress?.call(0, loaded, "Preparing....");
+    onProgress?.call(0, 0, "Preparing....");
 
     header ??= TBinaryHeader.defaultConfig();
 
@@ -48,13 +37,13 @@ class TBinary {
 
     // --- Write header ---
     final headerBytes = utf8.encode(jsonEncode(header.toMap()));
-    raf.writeFromSync(_intToBytes(headerBytes.length));
+    raf.writeFromSync(intToBytes(headerBytes.length));
     raf.writeFromSync(headerBytes);
 
     // --- Write cover ---
     if (cover != null) {
       raf.writeFromSync([1]); // cover exists
-      raf.writeFromSync(_intToBytes(cover.length));
+      raf.writeFromSync(intToBytes(cover.length));
       raf.writeFromSync(cover);
     } else {
       raf.writeFromSync([0]); // no cover
@@ -75,7 +64,7 @@ class TBinary {
       final fileSize = await file.length();
       total = fileSize;
       // Write file size first (8 bytes for large files)
-      raf.writeFromSync(_intToBytes64(fileSize));
+      raf.writeFromSync(intToBytes64(fileSize));
 
       // now get offset = start of actual file data
       final dataOffset = raf.positionSync();
@@ -93,13 +82,10 @@ class TBinary {
         }
 
         entries.add(
-          BinaryFileEntry(
-            name: name,
-            size: fileSize,
-            offset: dataOffset,
-            compressedSize: writtenBytes,
-            isCompressed: true,
-          ),
+          BinaryFileEntry(name: name, size: fileSize, offset: dataOffset)
+            ..compressedSize = writtenBytes
+            ..isCompressed = true
+            ..date = DateTime.now(),
         );
       } else {
         // ---- Raw Writing ----
@@ -110,7 +96,7 @@ class TBinary {
           final remaining = fileSize - read;
           final bytesToRead = remaining > chunkSize ? chunkSize : remaining;
           final chunk = await fRaf.read(bytesToRead);
-          raf.writeFromSync(chunk);
+          await raf.writeFrom(chunk);
           read += bytesToRead;
 
           // Progress update
@@ -119,38 +105,42 @@ class TBinary {
         await fRaf.close();
 
         entries.add(
-          BinaryFileEntry(name: name, size: fileSize, offset: dataOffset),
+          BinaryFileEntry(name: name, size: fileSize, offset: dataOffset)
+            ..date = DateTime.now(),
         );
       }
     }
 
     // --- Write file list JSON ---
-    final fileListOffset = raf.positionSync();
+    final fileListOffset = await raf.position();
     final fileListBytes = utf8.encode(
-      jsonEncode(entries.map((e) => e.toJson()).toList()),
+      jsonEncode(entries.map((e) => e.toMap()).toList()),
     );
-    raf.writeFromSync(_intToBytes(fileListBytes.length));
-    raf.writeFromSync(fileListBytes);
+    await raf.writeFrom(intToBytes(fileListBytes.length));
+    await raf.writeFrom(fileListBytes);
 
     // --- Write footer (fixed-length) ---
-    // e.g. 'TBIN'
-    const footerMagic = 0x5442494E;
-    raf.writeFromSync(_intToBytes(fileListOffset)); // 4 or 8 bytes offset
-    raf.writeFromSync(_intToBytes(fileListBytes.length)); // 4 bytes length
-    raf.writeFromSync(_intToBytes(footerMagic)); // 4 bytes magic
+    // e.g. 'TBIN' 8 byes
+    await raf.writeFrom(intToBytes(fileListOffset)); // 4 bytes offset
+    await raf.writeFrom(intToBytes(_footerMagic)); // 4 bytes magic
 
     await raf.close();
     onProgress?.call(0, 0, "Completed....");
   }
 
+  ///
   /// Open a binary file
-  static Future<TBinary> readBinary(String path) async {
+  ///
+  static Future<TBinaryResult> readBinary(String path) async {
+    if (!await isBinaryFile(path)) {
+      throw UnsupportedError('path: `$path` Unsupported Binary File!');
+    }
     final file = File(path);
     final raf = await file.open();
 
     // --- Read header ---
     final headerLengthBytes = await raf.read(4);
-    final headerLength = _bytesToInt(headerLengthBytes);
+    final headerLength = bytesToInt(headerLengthBytes);
     final headerBytes = await raf.read(headerLength);
     final headerJson = utf8.decode(headerBytes);
     final header = TBinaryHeader.fromMap(jsonDecode(headerJson));
@@ -162,87 +152,270 @@ class TBinary {
 
     if (hasCover) {
       final coverLengthBytes = await raf.read(4);
-      final coverLength = _bytesToInt(coverLengthBytes);
+      final coverLength = bytesToInt(coverLengthBytes);
       cover = await raf.read(coverLength);
     }
+    final fileDataStartOffset = await raf.position();
 
     // --- Find and read file list ---
     // Go to end to read footer first
     final fileSize = await file.length();
 
-    // Read footer (last 12 bytes: 4 bytes offset + 4 bytes length + 4 bytes magic)
-    await raf.setPosition(fileSize - 12);
+    // Read footer (last 12 bytes: 4 bytes offset + 4 bytes magic)
+    await raf.setPosition(fileSize - _readFootOffset);
 
     final fileListOffsetBytes = await raf.read(4);
-    final fileListOffset = _bytesToInt(fileListOffsetBytes);
+    final fileListOffset = bytesToInt(fileListOffsetBytes);
 
-    await raf.read(4);
-    // final fileListLengthBytes = await raf.read(4);
-    // final fileListLength = _bytesToInt(fileListLengthBytes);
-
+    // Read magic
     final magicBytes = await raf.read(4);
-    final magic = _bytesToInt(magicBytes);
+    final magic = bytesToInt(magicBytes);
 
-    const expectedMagic = 0x5442494E; // 'TBIN'
-    if (magic != expectedMagic) {
+    if (magic != _footerMagic) {
       throw Exception('Invalid file format: magic number mismatch');
     }
 
-    // Read file list
     await raf.setPosition(fileListOffset);
     final fileListLengthBytes2 = await raf.read(4);
-    final fileListLength2 = _bytesToInt(fileListLengthBytes2);
+    final fileListLength2 = bytesToInt(fileListLengthBytes2);
     final fileListBytes = await raf.read(fileListLength2);
     final fileListJson = utf8.decode(fileListBytes);
 
-    final fileList = (jsonDecode(fileListJson) as List)
-        .map((e) => BinaryFileEntry.fromJson(e, filepath: file.path))
+    final entries = (jsonDecode(fileListJson) as List)
+        .map((e) => BinaryFileEntry.formMap(e, filepath: file.path))
         .toList();
 
     await raf.close();
-
-    return TBinary(
+    return TBinaryResult(
       header: header,
       cover: cover,
-      fileList: fileList,
+      entries: entries,
       filePath: file.path,
+      fileListOffset: fileListOffset,
+      fileDataStartOffset: fileDataStartOffset,
+      magic: magic,
+      fileSize: fileSize,
     );
   }
 
-  Future<void> extractAll(Directory outDir, {OnTBProgress? onProgress}) async {
-    for (var file in fileList) {
-      final outpath = '${outDir.path}${Platform.pathSeparator}${file.name}';
-      // extract
-      await file.extract(outpath, onProgress: onProgress);
+  static Future<bool> isBinaryFile(String path) async {
+    final file = File(path);
+    if (!file.existsSync()) return false;
+    final fileSize = await file.length();
+    final raf = await file.open();
+
+    // Read footer (last 12 bytes: 4 bytes offset + 4 bytes magic)
+    await raf.setPosition(fileSize - (_readFootOffset - 4));
+
+    // Read magic
+    final magicBytes = await raf.read(4);
+    final magic = bytesToInt(magicBytes);
+
+    if (magic != _footerMagic) {
+      return false;
+    }
+    return true;
+  }
+
+  ///
+  /// append file
+  ///
+  static Future<int> deleteEntry(
+    String filePath,
+    String entryName, {
+    OnTBProgress? onProgress,
+  }) async {
+    final oldZip = File(filePath);
+    final binary = await readBinary(filePath);
+    final oldFileList = binary.entries;
+
+    // check entry name already exists
+    final index = oldFileList.indexWhere((e) => e.name == entryName);
+    if (index == -1) {
+      throw Exception('Entry Name: `$entryName` Not Found!');
     }
 
-    // decompress
-    // for (var inputPath in compressedPath) {
-    //   final output = inputPath.replaceAll('-compressed', '');
-    //   await decompressLargeFile(inputPath, output, onProgress: onProgress);
-    // }
+    // --- Remove target entry ---
+    oldFileList.removeAt(index);
+
+    final tmpFile = File('$filePath.tmp');
+    final raf = await tmpFile.open(mode: FileMode.write);
+
+    // --- Write header ---
+    final headerBytes = utf8.encode(jsonEncode(binary.header.toMap()));
+    raf.writeFromSync(intToBytes(headerBytes.length));
+    raf.writeFromSync(headerBytes);
+
+    // --- Write cover ---
+    if (binary.cover != null) {
+      raf.writeFromSync([1]); // cover exists
+      raf.writeFromSync(intToBytes(binary.cover!.length));
+      raf.writeFromSync(binary.cover!);
+    } else {
+      raf.writeFromSync([0]); // no cover
+    }
+
+    final oldRaf = await oldZip.open();
+    // --- Write file data ---
+    List<BinaryFileEntry> entries = [];
+    for (var entry in oldFileList) {
+      // compress
+      final fileSize = entry.isCompressed ? entry.compressedSize : entry.size;
+
+      // Move to old file offset
+      await oldRaf.setPosition(entry.offset);
+
+      // Write file size (8 bytes)
+      await raf.writeFrom(intToBytes64(fileSize));
+
+      // File data offset after writing size header
+      final dataOffset = await raf.position();
+
+      const chunkSize = 1024 * 1024; // 1MB chunks
+      int read = 0;
+      while (read < fileSize) {
+        final remaining = fileSize - read;
+        final bytesToRead = remaining > chunkSize ? chunkSize : remaining;
+        final chunk = await oldRaf.read(bytesToRead);
+        await raf.writeFrom(chunk);
+        read += bytesToRead;
+
+        // Progress update
+        onProgress?.call(read, fileSize, "[${entry.name}]: Writing...");
+      }
+
+      entries.add(entry.copyWith(offset: dataOffset));
+    }
+
+    // --- Write file list JSON ---
+    final fileListOffset = raf.positionSync();
+    final fileListBytes = utf8.encode(
+      jsonEncode(entries.map((e) => e.toMap()).toList()),
+    );
+    raf.writeFromSync(intToBytes(fileListBytes.length));
+    raf.writeFromSync(fileListBytes);
+
+    // --- Write footer (fixed-length) ---
+    // e.g. 'TBIN' 8 byes
+    raf.writeFromSync(intToBytes(fileListOffset)); // 4 bytes offset
+    raf.writeFromSync(intToBytes(_footerMagic)); // 4 bytes magic
+
+    await raf.close();
+    await oldRaf.close();
+    // rename
+    await oldZip.delete();
+    await tmpFile.rename(filePath);
+
+    onProgress?.call(0, 0, "Completed....");
+    // deleted index
+    return index;
   }
 
-  static Uint8List _intToBytes(int value) {
-    final bytes = ByteData(4);
-    bytes.setUint32(0, value, Endian.big);
-    return bytes.buffer.asUint8List();
-  }
+  ///
+  /// append file
+  ///
+  static Future<BinaryFileEntry> addEntry(
+    String filePath,
+    BFileEntry entry, {
+    OnTBProgress? onProgress,
+  }) async {
+    if (!entry.file.existsSync()) {
+      throw Exception('Entry File: `${entry.file.path}` Not Exists');
+    }
+    final binary = await readBinary(filePath);
 
-  static Uint8List _intToBytes64(int value) {
-    final bytes = Uint8List(8);
-    final bd = ByteData.sublistView(bytes);
-    bd.setUint64(0, value, Endian.big);
-    return bytes;
-  }
+    final entries = binary.entries;
+    // check entry name already exists
+    final index = entries.indexWhere((e) => e.name == entry.getName);
+    if (index != -1) {
+      throw Exception('Entry Name: `${entry.getName} Already Exists In TBin!`');
+    }
 
-  static int _bytesToInt(Uint8List bytes) {
-    final bd = ByteData.sublistView(bytes);
-    return bd.getUint32(0, Endian.big);
-  }
+    final zipFile = File(filePath);
+    final raf = await zipFile.open(mode: FileMode.append);
+    final fileSize = await zipFile.length();
 
-  // static int _bytesToInt64(Uint8List bytes) {
-  //   final bd = ByteData.sublistView(bytes);
-  //   return bd.getUint64(0, Endian.big);
-  // }
+    // --- Append new file data ---
+    await raf.setPosition(await raf.length() - _readFootOffset);
+    // Write file size first (8 bytes for large files)
+    await raf.writeFrom(intToBytes64(entry.getSize));
+    // current data offset
+    final dataOffset = await raf.position();
+
+    final name = entry.getName;
+    final entryFile = entry.file;
+
+    if (entry.isCompress) {
+      // ---- Compress Writing ----
+      int writtenBytes = 0;
+      final inputStream = entryFile.openRead();
+      final outputRaf = raf; // RandomAccessFile open for write
+
+      await for (final chunk in inputStream.transform(ZLibEncoder())) {
+        await outputRaf.writeFrom(chunk); // async write safely
+        writtenBytes += chunk.length;
+        Future.delayed(
+          Duration.zero,
+          () => onProgress?.call(
+            writtenBytes,
+            entry.getSize,
+            "[$name]: Compressing...",
+          ),
+        );
+      }
+
+      entries.add(
+        BinaryFileEntry(
+          name: name,
+          size: entry.getSize,
+          offset: dataOffset,
+          compressedSize: writtenBytes,
+          isCompressed: true,
+          date: DateTime.now(),
+        ),
+      );
+    } else {
+      // ---- Raw Writing ----
+      final fRaf = await entryFile.open();
+      const chunkSize = 1024 * 1024; // 1MB chunks
+      int read = 0;
+      while (read < fileSize) {
+        final remaining = fileSize - read;
+        final bytesToRead = remaining > chunkSize ? chunkSize : remaining;
+        final chunk = await fRaf.read(bytesToRead);
+        raf.writeFromSync(chunk);
+        read += bytesToRead;
+
+        // Progress update
+        onProgress?.call(read, fileSize, "[$name]: Writing....");
+      }
+      await fRaf.close();
+
+      entries.add(
+        BinaryFileEntry(
+          name: name,
+          size: entry.getSize,
+          offset: dataOffset,
+          date: DateTime.now(),
+        ),
+      );
+    }
+
+    // --- Write file list JSON ---
+    final fileListOffset = await raf.position();
+    final fileListBytes = utf8.encode(
+      jsonEncode(entries.map((e) => e.toMap()).toList()),
+    );
+    await raf.writeFrom(intToBytes(fileListBytes.length));
+    await raf.writeFrom(fileListBytes);
+
+    // --- Write footer (fixed-length) ---
+    // e.g. 'TBIN' 8 byes
+    await raf.writeFrom(intToBytes(fileListOffset)); // 4 bytes offset
+    await raf.writeFrom(intToBytes(_footerMagic)); // 4 bytes magic
+
+    await raf.close();
+    onProgress?.call(0, 0, "Completed....");
+    return entries.last;
+  }
 }

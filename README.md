@@ -2,6 +2,30 @@
 
 ## Custom Binary
 
+## Version 2.0.0
+
+🔹 New Features
+🧩 ZLibEncoder & ZLibDecoder Integration
+
+## English
+
+Added compression and decompression support using ZLibEncoder and ZLibDecoder from Dart’s dart:io library.
+
+ZLibEncoder compresses files before writing to the binary archive, reducing file size and saving storage space.
+
+ZLibDecoder decompresses data when extracting files, restoring them to their original state.
+This improves storage efficiency and maintains fast read/write performance.
+
+## မြန်မာဘာသာ
+
+Version 2 မှာ dart:io library ထဲက ZLibEncoder နဲ့ ZLibDecoder ကိုအသုံးပြုပြီး ဖိုင်ချုံ့ခြင်းနဲ့ ဖြေခြင်း လုပ်နိုင်အောင် ထပ်တိုး ထည့်သွင်းထားပါတယ်။
+
+ZLibEncoder က ဖိုင်ကို archive ထဲသို့ သိမ်းမယ့်အခါ data ကိုချုံ့ပေးတာကြောင့် file size လျှော့ချနိုင်ပြီး storage space သက်သာစေပါတယ်။
+
+ZLibDecoder က ဖိုင်ပြန်ဖတ်တဲ့အခါ ချုံ့ထားတဲ့ data ကိုပြန်ဖြေပြီး မူလအတိုင်း ပြန်ရအောင်လုပ်ပေးပါတယ်။
+
+ဒီ feature အသစ်ကြောင့် binary file format ဟာ ပိုပြီး compact ဖြစ်သလို read/write speed လည်း မြန်ပါတယ်။
+
 ## Overview
 
 TBinary is a Dart-based library designed to create a high-performance custom binary file format, capable of handling header metadata, an optional cover, multiple file entries, and large file data efficiently using streaming techniques.
@@ -50,6 +74,30 @@ await res.extractAll(
         );
     },
 );
+//add
+ await TBinary.addEntry(
+    'compress.tzip',
+    BFileEntry(
+        file: File('/home/than/Videos/Sai_Sai_Kham_Leng_Feat._Frenzo_Artists.mp4'),
+        isCompress: true,
+        ),
+        onProgress: (loaded, total, message) {
+        print(
+            'Progress: ${((loaded / total) * 100).toStringAsFixed(2)}% - message: $message',
+        );
+    },
+);
+//delete
+await TBinary.deleteEntry(
+    'compress.tzip',
+        'Sai_Sai_Kham_Leng_Feat._Frenzo_Artists.mp4',
+        onProgress: (loaded, total, message) {
+        print(
+            'Progress: ${((loaded / total) * 100).toStringAsFixed(2)}% - message: $message',
+        );
+    },
+);
+
 ```
 
 ## Key Features

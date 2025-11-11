@@ -8,3 +8,5 @@ pubspec.lock
 test.bin
 dist
 compress.tzip
+cover.png
+res.json
